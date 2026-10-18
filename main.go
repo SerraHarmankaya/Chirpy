@@ -73,18 +73,14 @@ func (cfg *apiConfig) validateChirpHandler(w http.ResponseWriter, r *http.Reques
 	err := decoder.Decode(&newChirp)
 
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(`{"error": "Something went wrong"}`))
+		system.RespondWithError(w, http.StatusBadRequest, "Something went wrong")
 		return
 	}
 
 	if len(newChirp.Body) > 400 {
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(`{"error": "Chirp is too long"}`))
+		system.RespondWithError(w, http.StatusBadRequest, "Chirp is too long")
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(`{"valid": true}`))
+	system.RespondWithJSON(w, http.StatusOK, map[string]bool{"valid": true})
 }
