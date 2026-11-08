@@ -82,5 +82,7 @@ func (cfg *apiConfig) validateChirpHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	system.RespondWithJSON(w, http.StatusOK, map[string]bool{"valid": true})
+	response := system.CensorString(newChirp.Body)
+
+	system.RespondWithJSON(w, http.StatusOK, map[string]string{"cleaned_body": response})
 }
