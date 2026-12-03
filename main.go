@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"os"
 	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/SerraHarmankaya/Chirpy/internal/database"
 	"github.com/SerraHarmankaya/Chirpy/system"
@@ -17,11 +20,15 @@ import (
 type apiConfig struct {
 	fileserverHits atomic.Int32
 	db             *database.Queries
+	dbPlatform     string
 }
 
 func main() {
 	godotenv.Load()
+
 	dbURL := os.Getenv("DB_URL")
+	dbPlatform := os.Getenv("PLATFORM")
+
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
 		fmt.Println("Error connecting to the database:", err)
@@ -34,7 +41,8 @@ func main() {
 	mux := http.ServeMux{}
 
 	apiCfg := apiConfig{
-		db: dbQueries,
+		db:         dbQueries,
+		dbPlatform: dbPlatform,
 	}
 
 	server := &http.Server{
@@ -52,6 +60,7 @@ func main() {
 	mux.HandleFunc("GET /admin/metrics", apiCfg.fileserverHitsHandler)
 	mux.HandleFunc("POST /admin/reset", apiCfg.resetFileserverHitsHandler)
 	mux.HandleFunc("POST /api/validate_chirp", apiCfg.validateChirpHandler)
+	mux.HandleFunc("POST /api/users", apiCfg.createUserHandler)
 
 	err = server.ListenAndServe()
 	if err != nil {
@@ -73,6 +82,14 @@ func (cfg *apiConfig) fileserverHitsHandler(w http.ResponseWriter, r *http.Reque
 }
 
 func (cfg *apiConfig) resetFileserverHitsHandler(w http.ResponseWriter, r *http.Request) {
+	if cfg.dbPlatform != "dev" {
+		system.RespondWithError(w, http.StatusForbidden, "403 Forbidden")
+		return
+	}
+	if err := cfg.db.DeleteUsers(r.Context()); err != nil {
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to delete users")
+		return
+	}
 	cfg.fileserverHits.Store(0)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -103,4 +120,38 @@ func (cfg *apiConfig) validateChirpHandler(w http.ResponseWriter, r *http.Reques
 	response := system.CensorString(newChirp.Body)
 
 	system.RespondWithJSON(w, http.StatusOK, map[string]string{"cleaned_body": response})
+}
+
+type User struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Email     string    `json:"email"`
+}
+
+func (cfg *apiConfig) createUserHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	var Usr User
+	err := json.NewDecoder(r.Body).Decode(&Usr)
+	if err != nil {
+		system.RespondWithError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	resp, err := cfg.db.CreateUser(ctx, Usr.Email)
+	if err != nil {
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to create user")
+		return
+	}
+
+	response := User{
+		ID:        resp.ID,
+		CreatedAt: resp.CreatedAt,
+		UpdatedAt: resp.UpdatedAt,
+		Email:     resp.Email,
+	}
+
+	system.RespondWithJSON(w, http.StatusCreated, response)
+
 }
