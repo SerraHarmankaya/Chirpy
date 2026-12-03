@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -59,8 +60,8 @@ func main() {
 	mux.HandleFunc("GET /healthz", system.ReadinessHandler)
 	mux.HandleFunc("GET /admin/metrics", apiCfg.fileserverHitsHandler)
 	mux.HandleFunc("POST /admin/reset", apiCfg.resetFileserverHitsHandler)
-	mux.HandleFunc("POST /api/validate_chirp", apiCfg.validateChirpHandler)
 	mux.HandleFunc("POST /api/users", apiCfg.createUserHandler)
+	mux.HandleFunc("POST /api/chirps", apiCfg.createChirpHandler)
 
 	err = server.ListenAndServe()
 	if err != nil {
@@ -95,33 +96,6 @@ func (cfg *apiConfig) resetFileserverHitsHandler(w http.ResponseWriter, r *http.
 	w.WriteHeader(http.StatusOK)
 }
 
-func (cfg *apiConfig) validateChirpHandler(w http.ResponseWriter, r *http.Request) {
-
-	type Chirp struct {
-		Body string `json:"body"`
-	}
-
-	decoder := json.NewDecoder(r.Body)
-
-	newChirp := Chirp{}
-
-	err := decoder.Decode(&newChirp)
-
-	if err != nil {
-		system.RespondWithError(w, http.StatusBadRequest, "Something went wrong")
-		return
-	}
-
-	if len(newChirp.Body) > 400 {
-		system.RespondWithError(w, http.StatusBadRequest, "Chirp is too long")
-		return
-	}
-
-	response := system.CensorString(newChirp.Body)
-
-	system.RespondWithJSON(w, http.StatusOK, map[string]string{"cleaned_body": response})
-}
-
 type User struct {
 	ID        uuid.UUID `json:"id"`
 	CreatedAt time.Time `json:"created_at"`
@@ -154,4 +128,53 @@ func (cfg *apiConfig) createUserHandler(w http.ResponseWriter, r *http.Request) 
 
 	system.RespondWithJSON(w, http.StatusCreated, response)
 
+}
+
+func validateChirp(body string) (string, error) {
+	if len(body) > 400 {
+		return "", errors.New("Chirp is too long")
+	}
+	return system.CensorString(body), nil
+}
+
+type Chirp struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Body      string    `json:"body"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+func (cfg *apiConfig) createChirpHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	var Chrp Chirp
+	err := json.NewDecoder(r.Body).Decode(&Chrp)
+	if err != nil {
+		system.RespondWithError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	cleaned, err := validateChirp(Chrp.Body)
+	if err != nil {
+		system.RespondWithError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	resp, err := cfg.db.CreateChirp(ctx, database.CreateChirpParams{
+		Body:   cleaned,
+		UserID: Chrp.UserID,
+	})
+	if err != nil {
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to create chirp")
+		return
+	}
+
+	system.RespondWithJSON(w, http.StatusCreated, Chirp{
+		ID:        resp.ID,
+		CreatedAt: resp.CreatedAt,
+		UpdatedAt: resp.UpdatedAt,
+		Body:      resp.Body,
+		UserID:    resp.UserID,
+	})
 }
