@@ -62,6 +62,7 @@ func main() {
 	mux.HandleFunc("POST /admin/reset", apiCfg.resetFileserverHitsHandler)
 	mux.HandleFunc("POST /api/users", apiCfg.createUserHandler)
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirpHandler)
+	mux.HandleFunc("GET /api/chirps", apiCfg.getAllChirpsHandler)
 
 	err = server.ListenAndServe()
 	if err != nil {
@@ -177,4 +178,27 @@ func (cfg *apiConfig) createChirpHandler(w http.ResponseWriter, r *http.Request)
 		Body:      resp.Body,
 		UserID:    resp.UserID,
 	})
+}
+
+func (cfg *apiConfig) getAllChirpsHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	var chirps []Chirp
+	resp, err := cfg.db.GetAllChirps(ctx)
+	if err != nil {
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to retrieve chirps")
+		return
+	}
+
+	for _, c := range resp {
+		chirps = append(chirps, Chirp{
+			ID:        c.ID,
+			CreatedAt: c.CreatedAt,
+			UpdatedAt: c.UpdatedAt,
+			Body:      c.Body,
+			UserID:    c.UserID,
+		})
+	}
+
+	system.RespondWithJSON(w, http.StatusOK, chirps)
 }
