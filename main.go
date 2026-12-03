@@ -63,6 +63,7 @@ func main() {
 	mux.HandleFunc("POST /api/users", apiCfg.createUserHandler)
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirpHandler)
 	mux.HandleFunc("GET /api/chirps", apiCfg.getAllChirpsHandler)
+	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getChirpByIDHandler)
 
 	err = server.ListenAndServe()
 	if err != nil {
@@ -201,4 +202,35 @@ func (cfg *apiConfig) getAllChirpsHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	system.RespondWithJSON(w, http.StatusOK, chirps)
+}
+
+func (cfg *apiConfig) getChirpByIDHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	ID, err := uuid.Parse(r.PathValue("chirpID"))
+	if err != nil {
+		system.RespondWithError(w, http.StatusBadRequest, "Invalid chirp ID")
+		return
+	}
+
+	resp, err := cfg.db.GetChirpByID(ctx, ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		system.RespondWithError(w, http.StatusNotFound, "Chirp not found")
+		return
+	}
+	if err != nil {
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to retrieve chirp")
+		return
+	}
+
+	response := Chirp{
+		ID:        resp.ID,
+		CreatedAt: resp.CreatedAt,
+		UpdatedAt: resp.UpdatedAt,
+		Body:      resp.Body,
+		UserID:    resp.UserID,
+	}
+
+	system.RespondWithJSON(w, http.StatusOK, response)
+
 }
