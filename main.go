@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/SerraHarmankaya/Chirpy/internal/auth"
 	"github.com/SerraHarmankaya/Chirpy/internal/database"
 	"github.com/SerraHarmankaya/Chirpy/system"
 	"github.com/joho/godotenv"
@@ -64,6 +65,7 @@ func main() {
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirpHandler)
 	mux.HandleFunc("GET /api/chirps", apiCfg.getAllChirpsHandler)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getChirpByIDHandler)
+	mux.HandleFunc("POST /api/login", apiCfg.loginHandler)
 
 	err = server.ListenAndServe()
 	if err != nil {
@@ -105,17 +107,36 @@ type User struct {
 	Email     string    `json:"email"`
 }
 
+type createUserRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
 func (cfg *apiConfig) createUserHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	var Usr User
+	var Usr createUserRequest
 	err := json.NewDecoder(r.Body).Decode(&Usr)
 	if err != nil {
 		system.RespondWithError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
-	resp, err := cfg.db.CreateUser(ctx, Usr.Email)
+	if Usr.Email == "" || Usr.Password == "" {
+		system.RespondWithError(w, http.StatusBadRequest, "Email and password are required")
+		return
+	}
+
+	hashedPassword, err := auth.HashPassword(Usr.Password)
+	if err != nil {
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to hash password")
+		return
+	}
+
+	resp, err := cfg.db.CreateUser(ctx, database.CreateUserParams{
+		Email:          Usr.Email,
+		HashedPassword: hashedPassword,
+	})
 	if err != nil {
 		system.RespondWithError(w, http.StatusInternalServerError, "Failed to create user")
 		return
@@ -229,6 +250,48 @@ func (cfg *apiConfig) getChirpByIDHandler(w http.ResponseWriter, r *http.Request
 		UpdatedAt: resp.UpdatedAt,
 		Body:      resp.Body,
 		UserID:    resp.UserID,
+	}
+
+	system.RespondWithJSON(w, http.StatusOK, response)
+
+}
+
+type LoginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+func (cfg *apiConfig) loginHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	var req LoginRequest
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if err != nil {
+		system.RespondWithError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	user, err := cfg.db.GetUserByEmail(ctx, req.Email)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			system.RespondWithError(w, http.StatusUnauthorized, "Invalid email or password")
+			return
+		}
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to retrieve user")
+		return
+	}
+
+	match, err := auth.CheckPasswordHash(req.Password, user.HashedPassword)
+	if err != nil || !match {
+		system.RespondWithError(w, http.StatusUnauthorized, "Incorrect email or password")
+		return
+	}
+
+	var response = User{
+		ID:        user.ID,
+		CreatedAt: user.CreatedAt,
+		UpdatedAt: user.UpdatedAt,
+		Email:     user.Email,
 	}
 
 	system.RespondWithJSON(w, http.StatusOK, response)
