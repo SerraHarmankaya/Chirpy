@@ -23,6 +23,7 @@ type apiConfig struct {
 	fileserverHits atomic.Int32
 	db             *database.Queries
 	dbPlatform     string
+	JWTSecret      string
 }
 
 func main() {
@@ -30,6 +31,7 @@ func main() {
 
 	dbURL := os.Getenv("DB_URL")
 	dbPlatform := os.Getenv("PLATFORM")
+	JWTSecret := os.Getenv("JWT_SECRET")
 
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
@@ -45,6 +47,7 @@ func main() {
 	apiCfg := apiConfig{
 		db:         dbQueries,
 		dbPlatform: dbPlatform,
+		JWTSecret:  JWTSecret,
 	}
 
 	server := &http.Server{
@@ -105,6 +108,7 @@ type User struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
+	Token     string    `json:"token"`
 }
 
 type createUserRequest struct {
@@ -169,10 +173,23 @@ type Chirp struct {
 }
 
 func (cfg *apiConfig) createChirpHandler(w http.ResponseWriter, r *http.Request) {
+
+	token, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		system.RespondWithError(w, http.StatusUnauthorized, "Missing or invalid Authorization header")
+		return
+	}
+
+	userID, err := auth.ValidateJWT(token, cfg.JWTSecret)
+	if err != nil {
+		system.RespondWithError(w, http.StatusUnauthorized, "Invalid or expired token")
+		return
+	}
+
 	ctx := r.Context()
 
 	var Chrp Chirp
-	err := json.NewDecoder(r.Body).Decode(&Chrp)
+	err = json.NewDecoder(r.Body).Decode(&Chrp)
 	if err != nil {
 		system.RespondWithError(w, http.StatusBadRequest, "Invalid request body")
 		return
@@ -186,7 +203,7 @@ func (cfg *apiConfig) createChirpHandler(w http.ResponseWriter, r *http.Request)
 
 	resp, err := cfg.db.CreateChirp(ctx, database.CreateChirpParams{
 		Body:   cleaned,
-		UserID: Chrp.UserID,
+		UserID: userID,
 	})
 	if err != nil {
 		system.RespondWithError(w, http.StatusInternalServerError, "Failed to create chirp")
@@ -257,8 +274,9 @@ func (cfg *apiConfig) getChirpByIDHandler(w http.ResponseWriter, r *http.Request
 }
 
 type LoginRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email     string `json:"email"`
+	Password  string `json:"password"`
+	ExpiresIn int    `json:"expires_in_seconds"` // in seconds
 }
 
 func (cfg *apiConfig) loginHandler(w http.ResponseWriter, r *http.Request) {
@@ -269,6 +287,13 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		system.RespondWithError(w, http.StatusBadRequest, "Invalid request body")
 		return
+	}
+
+	if req.ExpiresIn == 0 {
+		req.ExpiresIn = 3600 // Default to 1 hour if not provided
+	}
+	if req.ExpiresIn > 3600 {
+		req.ExpiresIn = 3600 // Cap at 1 hour
 	}
 
 	user, err := cfg.db.GetUserByEmail(ctx, req.Email)
@@ -287,11 +312,18 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	JWTToken, err := auth.MakeJWT(user.ID, cfg.JWTSecret, time.Duration(req.ExpiresIn)*time.Second)
+	if err != nil {
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to generate JWT")
+		return
+	}
+
 	var response = User{
 		ID:        user.ID,
 		CreatedAt: user.CreatedAt,
 		UpdatedAt: user.UpdatedAt,
 		Email:     user.Email,
+		Token:     JWTToken,
 	}
 
 	system.RespondWithJSON(w, http.StatusOK, response)
