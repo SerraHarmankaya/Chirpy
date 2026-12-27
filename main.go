@@ -104,11 +104,12 @@ func (cfg *apiConfig) resetFileserverHitsHandler(w http.ResponseWriter, r *http.
 }
 
 type User struct {
-	ID        uuid.UUID `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Email     string    `json:"email"`
-	Token     string    `json:"token"`
+	ID           uuid.UUID `json:"id"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	Email        string    `json:"email"`
+	Token        string    `json:"token"`
+	RefreshToken string    `json:"refresh_token"`
 }
 
 type createUserRequest struct {
@@ -274,9 +275,8 @@ func (cfg *apiConfig) getChirpByIDHandler(w http.ResponseWriter, r *http.Request
 }
 
 type LoginRequest struct {
-	Email     string `json:"email"`
-	Password  string `json:"password"`
-	ExpiresIn int    `json:"expires_in_seconds"` // in seconds
+	Email    string `json:"email"`
+	Password string `json:"password"`
 }
 
 func (cfg *apiConfig) loginHandler(w http.ResponseWriter, r *http.Request) {
@@ -287,13 +287,6 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		system.RespondWithError(w, http.StatusBadRequest, "Invalid request body")
 		return
-	}
-
-	if req.ExpiresIn == 0 {
-		req.ExpiresIn = 3600 // Default to 1 hour if not provided
-	}
-	if req.ExpiresIn > 3600 {
-		req.ExpiresIn = 3600 // Cap at 1 hour
 	}
 
 	user, err := cfg.db.GetUserByEmail(ctx, req.Email)
@@ -312,18 +305,31 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	JWTToken, err := auth.MakeJWT(user.ID, cfg.JWTSecret, time.Duration(req.ExpiresIn)*time.Second)
+	JWTToken, err := auth.MakeJWT(user.ID, cfg.JWTSecret, time.Hour)
 	if err != nil {
 		system.RespondWithError(w, http.StatusInternalServerError, "Failed to generate JWT")
 		return
 	}
 
+	refreshToken := auth.MakeRefreshToken()
+
+	_, err = cfg.db.CreateRefreshToken(ctx, database.CreateRefreshTokenParams{
+		Token:     refreshToken,
+		UserID:    user.ID,
+		ExpiresAt: time.Now().Add(60 * 24 * time.Hour), // 60 gün
+	})
+	if err != nil {
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to save refresh token")
+		return
+	}
+
 	var response = User{
-		ID:        user.ID,
-		CreatedAt: user.CreatedAt,
-		UpdatedAt: user.UpdatedAt,
-		Email:     user.Email,
-		Token:     JWTToken,
+		ID:           user.ID,
+		CreatedAt:    user.CreatedAt,
+		UpdatedAt:    user.UpdatedAt,
+		Email:        user.Email,
+		Token:        JWTToken,
+		RefreshToken: refreshToken,
 	}
 
 	system.RespondWithJSON(w, http.StatusOK, response)
