@@ -69,6 +69,8 @@ func main() {
 	mux.HandleFunc("GET /api/chirps", apiCfg.getAllChirpsHandler)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getChirpByIDHandler)
 	mux.HandleFunc("POST /api/login", apiCfg.loginHandler)
+	mux.HandleFunc("POST /api/refresh", apiCfg.refreshHandler)
+	mux.HandleFunc("POST /api/revoke", apiCfg.revokeHandler)
 
 	err = server.ListenAndServe()
 	if err != nil {
@@ -334,4 +336,50 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, r *http.Request) {
 
 	system.RespondWithJSON(w, http.StatusOK, response)
 
+}
+
+func (cfg *apiConfig) refreshHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	refreshToken, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		system.RespondWithError(w, http.StatusUnauthorized, "Missing or invalid Authorization header")
+		return
+	}
+
+	user, err := cfg.db.GetUserFromRefreshToken(ctx, refreshToken)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			system.RespondWithError(w, http.StatusUnauthorized, "Invalid, expired or revoked refresh token")
+			return
+		}
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to look up refresh token")
+		return
+	}
+
+	accessToken, err := auth.MakeJWT(user.ID, cfg.JWTSecret, time.Hour)
+	if err != nil {
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to generate JWT")
+		return
+	}
+
+	system.RespondWithJSON(w, http.StatusOK, struct {
+		Token string `json:"token"`
+	}{Token: accessToken})
+}
+
+func (cfg *apiConfig) revokeHandler(w http.ResponseWriter, r *http.Request) {
+	refreshToken, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		system.RespondWithError(w, http.StatusUnauthorized, "Missing or invalid Authorization header")
+		return
+	}
+
+	err = cfg.db.RevokeRefreshToken(r.Context(), refreshToken)
+	if err != nil {
+		system.RespondWithError(w, http.StatusInternalServerError, "Failed to revoke refresh token")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
